@@ -1,0 +1,114 @@
+[
+  {
+    "id": "s-1790869949877",
+    "createdAt": 1790870107290,
+    "candidate": {
+      "name": "PRIYA SINHA",
+      "email": "priya190505@gmail.comGitHub",
+      "phone": "6355594483"
+    },
+    "questions": [
+      {
+        "id": "q-0",
+        "text": "What is JSX and why do we use it in React?",
+        "difficulty": "easy",
+        "timeLimit": 20
+      },
+      {
+        "id": "q-1",
+        "text": "Explain the difference between props and state in React.",
+        "difficulty": "easy",
+        "timeLimit": 20
+      },
+      {
+        "id": "q-2",
+        "text": "How would you manage side-effects in a React application?",
+        "difficulty": "medium",
+        "timeLimit": 60
+      },
+      {
+        "id": "q-3",
+        "text": "Describe how you would design an authentication flow for a React + Node.js app.",
+        "difficulty": "medium",
+        "timeLimit": 60
+      },
+      {
+        "id": "q-4",
+        "text": "How would you optimize a slow React app that re-renders too often?",
+        "difficulty": "hard",
+        "timeLimit": 120
+      },
+      {
+        "id": "q-5",
+        "text": "Explain how you would design a scalable REST API for a job-matching platform.",
+        "difficulty": "hard",
+        "timeLimit": 120
+      }
+    ],
+    "answers": {
+      "0": {
+        "text": "",
+        "submittedAt": 1790869973254
+      },
+      "1": {
+        "text": "JSX (JavaScript XML) is a syntax used in React that allows us to write HTML-like code inside JavaScript.",
+        "submittedAt": 1790869985608
+      },
+      "2": {
+        "text": "In React, I would manage side effects using useEffect. Side effects are operations that happen outside the normal rendering process, such as API calls, timers, event listeners, or updating the document title.",
+        "submittedAt": 1790870010749
+      },
+      "3": {
+        "text": "The user enters their email and password in the React frontend.\nReact sends the credentials to a Node.js/Express login API.\nThe backend verifies the user and compares the hashed password using something like bcrypt.\nIf valid, the backend generates a JWT token.\nThe frontend stores the token securely and sends it with requests to protected APIs.\nThe Node.js backend uses middleware to verify the JWT before allowing access to protected routes.\nOn logout, the client removes its authentication state/token.",
+        "submittedAt": 1790870044356
+      },
+      "4": {
+        "text": "I would first identify which components are re-rendering unnecessarily using React DevTools. Then I would optimize them by:\n\nUsing React.memo for components that don't need to re-render when their props haven't changed.\nUsing useMemo for expensive calculations.\nUsing useCallback to avoid creating new functions unnecessarily when passing callbacks to memoized components.\nKeeping state as local as possible instead of putting everything in a global state.\nAvoiding unnecessary state updates and API calls.\nUsing pagination or lazy loading when displaying a large amount of data.",
+        "submittedAt": 1790870075714
+      },
+      "5": {
+        "text": "I would use Node.js and Express for the backend and a database such as MongoDB or PostgreSQL.",
+        "submittedAt": 1790870105768
+      }
+    },
+    "aiResult": {
+      "perAnswer": [
+        {
+          "index": 0,
+          "score": 0,
+          "feedback": "Short or missing detail"
+        },
+        {
+          "index": 1,
+          "score": 8,
+          "feedback": "Reasonable answer"
+        },
+        {
+          "index": 2,
+          "score": 9,
+          "feedback": "Reasonable answer"
+        },
+        {
+          "index": 3,
+          "score": 9,
+          "feedback": "Reasonable answer"
+        },
+        {
+          "index": 4,
+          "score": 10,
+          "feedback": "Reasonable answer"
+        },
+        {
+          "index": 5,
+          "score": 10,
+          "feedback": "Reasonable answer"
+        }
+      ],
+      "overall": {
+        "score": 77,
+        "summary": "Fallback heuristic evaluation."
+      }
+    },
+    "completedAt": 1790870107286
+  }
+]
