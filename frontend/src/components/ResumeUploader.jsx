@@ -31,6 +31,8 @@ export default function ResumeUploader({ onConfirm }) {
     setLoading(true);
     setError(null);
     setParsed(null);
+    setRawText(data.parsed.rawText || '');
+    setFileName(file.name);
     try {
       const fd = new FormData();
       fd.append('resume', file);
@@ -55,17 +57,24 @@ export default function ResumeUploader({ onConfirm }) {
 
   const handleConfirm = () => {
     if (!parsed) return;
+
     if (!parsed.name || !parsed.email || !parsed.phone) {
       setError('Please provide Name, Email, and Phone before continuing.');
       return;
     }
+
     setError(null);
-    if (onConfirm) onConfirm(parsed);
+
+    if (onConfirm) {
+      onConfirm({
+        ...parsed,
+        rawText
+      });
+    }
   };
 
   return (
-    <Card  title={<Title level={4} style={{ margin: 0, textAlign:"center" }}>UPLOAD RESUME (PDF / DOCX)</Title>}>
-      
+    <Card title={<Title level={4} style={{ margin: 0, textAlign: "center" }}>UPLOAD RESUME (PDF / DOCX)</Title>}>
 
       <Dragger
         multiple={false}
@@ -95,7 +104,14 @@ export default function ResumeUploader({ onConfirm }) {
 
           <Space style={{ marginTop: 8 }}>
             <Button type="primary" onClick={handleConfirm} loading={loading}>Confirm & Continue</Button>
-            <Button onClick={() => { setParsed(null); setFileName(null); }}>Upload another</Button>
+            <Button onClick={() => { setParsed(null); setRawText(''); setFileName(null); }}>Upload another</Button>
+            <Button onClick={() => {
+              setParsed(null);
+              setRawText('');
+              setFileName(null);
+            }}>
+              Upload another
+            </Button>
           </Space>
         </>
       )}

@@ -11,45 +11,49 @@ const base = axios.create({
   baseURL: API_BASE, // '' -> requests like '/health' go to same origin; 'https://...' -> absolute
   timeout: 30000,
 });
+const CLIENT_ID_KEY = 'ai-interview:clientId';
+
+export function getClientId() {
+  let clientId = localStorage.getItem(CLIENT_ID_KEY);
+
+  if (!clientId) {
+    clientId = crypto.randomUUID();
+    localStorage.setItem(CLIENT_ID_KEY, clientId);
+  }
+
+  return clientId;
+}
 
 // Upload resume (multipart)
-export async function uploadResume(formData) {
-  const r = await base.post('/upload-resume', formData, { headers: { 'Content-Type': 'multipart/form-data' } });
-  return r.data;
-}
-
-// Generate questions from resume or fallback
-export async function generateQuestions(role, resumeText) {
-  const r = await base.post('/generate-questions', { role, resumeText });
-  return r.data;
-}
-
-// Evaluate answers via AI or fallback
-export async function evaluateAnswers(session) {
-  const r = await base.post('/evaluate-answers', session);
-  return r.data;
-}
-
 // Save session
 export async function submitSession(payload) {
-  const r = await base.post('/submit-session', payload);
+  const r = await base.post('/submit-session', {
+    ...payload,
+    clientId: getClientId()
+  });
   return r.data;
 }
 
-// List sessions
+// List only this client's sessions
 export async function listSessions() {
-  const r = await base.get('/sessions');
+  const r = await base.get('/sessions', {
+    params: { clientId: getClientId() }
+  });
   return r.data;
 }
 
-// Delete session
+// Delete only this client's session
 export async function deleteSession(id) {
-  const r = await base.delete(`/sessions/${id}`);
+  const r = await base.delete(`/sessions/${id}`, {
+    params: { clientId: getClientId() }
+  });
   return r.data;
 }
 
-// Get one session
+// Get only this client's session
 export async function getSession(id) {
-  const r = await base.get(`/sessions/${id}`);
+  const r = await base.get(`/sessions/${id}`, {
+    params: { clientId: getClientId() }
+  });
   return r.data;
 }

@@ -3,6 +3,7 @@ import ResumeUploader from '../components/ResumeUploader';
 import ChatWindow from '../components/ChatWindow';
 import { generateQuestions, evaluateAnswers, submitSession } from '../api';
 import { Button, Modal, Spin } from 'antd';
+import { getClientId } from '../api';
 
 const LS_CUR = 'ai-interview:currentSession';
 
@@ -102,26 +103,41 @@ export default function InterviewPage() {
 
   // Called when the uploader parsed the resume and user confirmed
   const handleConfirmParsed = async (parsed) => {
-    setCandidate(parsed);
-    setLoadingQuestions(true);
-    const resp = await generateQuestions(
-      'fullstack',
-      parsed.name + '\n' + parsed.email + '\n' + parsed.phone
-    );
-    setLoadingQuestions(false);
+  const { rawText, ...candidateInfo } = parsed;
+
+  setCandidate(candidateInfo);
+  setLoadingQuestions(true);
+
+  try {
+    const resp = await generateQuestions('fullstack', rawText);
+
     if (resp.ok) {
       const s = {
         id: `s-${Date.now()}`,
-        candidate: parsed,
+        candidate: candidateInfo,
         questions: resp.questions,
-        answers: {}
+        answers: {},
+        clientId: getClientId()
       };
-      setPendingSession(s); // not started until user clicks "Start Interview"
+
+      setPendingSession(s);
       setReadyPrompt(true);
     } else {
-      Modal.error({ title: 'Error', content: 'Could not generate questions' });
+      Modal.error({
+        title: 'Error',
+        content: 'Could not generate questions'
+      });
     }
-  };
+  } catch (err) {
+    console.error(err);
+    Modal.error({
+      title: 'Error',
+      content: 'Question generation failed. Please try again.'
+    });
+  } finally {
+    setLoadingQuestions(false);
+  }
+};
 
   // Save answer when user clicks Submit
   const handleAnswerSubmit = (qIndex, answer) => {
