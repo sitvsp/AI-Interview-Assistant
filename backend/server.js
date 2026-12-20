@@ -1,5 +1,5 @@
 
-// server.js - AI Interview Assistant Backend
+// server.js - AI Interview Assistant backend
 
 require('dotenv').config();
 
@@ -22,132 +22,70 @@ const HOST = '0.0.0.0';
 const SESSIONS_FILE = path.join(__dirname, 'sessions.json');
 const publicDir = path.join(__dirname, 'public');
 
-const GEMINI_KEY =
-    process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || '';
-
-const GEMINI_MODEL_SHORT = (
-    process.env.GEMINI_MODEL || 'gemini-2.5-flash'
-).replace(/^models\//, '');
-
-
-// --------------------------------------------------
-// MIDDLEWARE
-// --------------------------------------------------
-
-app.use(cors({
-    origin: process.env.FRONTEND_URL
-        ? process.env.FRONTEND_URL.split(',').map(url => url.trim())
-        : true
-}));
-
+app.use(cors());
 app.use(express.json({ limit: '2mb' }));
-
-app.use(express.urlencoded({ extended: true, limit: '2mb' }));
-
 
 // --------------------------------------------------
 // RATE LIMITING
 // --------------------------------------------------
 
-const uploadLimiter = rateLimit({
+const aiLimiter = rateLimit({
     windowMs: 15 * 60 * 1000,
-    limit: 10,
-    standardHeaders: 'draft-8',
+    limit: 20,
+    standardHeaders: true,
     legacyHeaders: false,
     message: {
         ok: false,
-        error: 'Too many resume uploads. Please try again later.'
+        error: 'Too many AI requests. Please try again later.'
     }
 });
-
-const generateLimiter = rateLimit({
-    windowMs: 15 * 60 * 1000,
-    limit: 15,
-    standardHeaders: 'draft-8',
-    legacyHeaders: false,
-    message: {
-        ok: false,
-        error: 'Too many question generation requests.'
-    }
-});
-
-const evaluateLimiter = rateLimit({
-    windowMs: 15 * 60 * 1000,
-    limit: 15,
-    standardHeaders: 'draft-8',
-    legacyHeaders: false,
-    message: {
-        ok: false,
-        error: 'Too many evaluation requests.'
-    }
-});
-
 
 // --------------------------------------------------
-// SESSION HELPERS
+// SESSION STORAGE HELPERS
 // --------------------------------------------------
 
 async function loadSessions() {
     try {
         const txt = await fs.readFile(SESSIONS_FILE, 'utf8');
-
-        const data = JSON.parse(txt || '[]');
-
-        return Array.isArray(data) ? data : [];
-
+        return JSON.parse(txt || '[]');
     } catch (err) {
-
-        if (err.code === 'ENOENT') {
-            return [];
+        if (err.code !== 'ENOENT') {
+            console.error('Error loading sessions:', err);
         }
 
-        console.error('Session loading error:', err.message);
-
-        throw err;
+        return [];
     }
 }
 
-
 async function saveSessions(data) {
-
-    const tempFile = `${SESSIONS_FILE}.tmp`;
-
     await fs.writeFile(
-        tempFile,
+        SESSIONS_FILE,
         JSON.stringify(data, null, 2),
         'utf8'
     );
-
-    await fs.rename(tempFile, SESSIONS_FILE);
 }
-
 
 // --------------------------------------------------
 // RESUME PARSING HELPERS
 // --------------------------------------------------
 
 function extractEmail(text) {
-
-    const match = text.match(
-        /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/
+    const m = text.match(
+        /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.(?:[a-z]{2,}|[A-Z]{2,})(?=[A-Z][a-z]|[^A-Za-z]|$)/
     );
 
-    return match ? match[0] : '';
+    return m ? m[0] : '';
 }
 
-
 function extractPhone(text) {
-
-    const match = text.match(
+    const m = text.match(
         /(\+?\d{1,3}[\s-]?)?(\d{10}|\d{3}[\s-]\d{3}[\s-]\d{4})/
     );
 
-    return match ? match[0] : '';
+    return m ? m[0] : '';
 }
 
-
 function extractName(text) {
-
     const lines = text
         .split(/\r?\n/)
         .map(line => line.trim())
@@ -155,159 +93,119 @@ function extractName(text) {
 
     if (!lines.length) return '';
 
+    if (
+        /^[A-Z][a-zA-Z]+(\s+[A-Z][a-zA-Z]+)+$/.test(lines[0]) ||
+        /^[A-Z\s]{4,}$/.test(lines[0])
+    ) {
+        return lines[0];
+    }
+
     return lines[0];
 }
-
-
-// --------------------------------------------------
-// RESUME UPLOAD CONFIGURATION
-// --------------------------------------------------
-
-const upload = multer({
-
-    storage: multer.memoryStorage(),
-
-    limits: {
-        fileSize: 5 * 1024 * 1024,
-        files: 1
-    },
-
-    fileFilter: (req, file, cb) => {
-
-        const allowedTypes = [
-            'application/pdf',
-            'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
-        ];
-
-        const extension = path.extname(file.originalname).toLowerCase();
-
-        if (
-            extension === '.pdf' &&
-            file.mimetype === 'application/pdf'
-        ) {
-            return cb(null, true);
-        }
-
-        if (
-            extension === '.docx' &&
-            allowedTypes.includes(file.mimetype)
-        ) {
-            return cb(null, true);
-        }
-
-        cb(new Error('Only PDF and DOCX files are supported.'));
-    }
-});
-
 
 // --------------------------------------------------
 // UPLOAD RESUME ENDPOINT
 // --------------------------------------------------
 
-app.post(
-    '/upload-resume',
-    uploadLimiter,
-    upload.single('resume'),
-    async (req, res) => {
+const upload = multer({
+    storage: multer.memoryStorage(),
+    limits: {
+        fileSize: 5 * 1024 * 1024
+    }
+});
 
-        try {
-
-            if (!req.file) {
-                return res.status(400).json({
-                    ok: false,
-                    error: 'No file uploaded.'
-                });
-            }
-
-            const buffer = req.file.buffer;
-
-            const extension = path.extname(
-                req.file.originalname
-            ).toLowerCase();
-
-            let rawText = '';
-
-            if (extension === '.pdf') {
-
-                const parsed = await pdfParse(buffer);
-
-                rawText = parsed.text || '';
-
-            } else if (extension === '.docx') {
-
-                const result = await mammoth.extractRawText({
-                    buffer
-                });
-
-                rawText = result.value || '';
-
-            }
-
-            if (!rawText.trim()) {
-
-                return res.status(400).json({
-                    ok: false,
-                    error: 'No readable text found in resume.'
-                });
-            }
-
-            const name = extractName(rawText);
-            const email = extractEmail(rawText);
-            const phone = extractPhone(rawText);
-
-            return res.json({
-
-                ok: true,
-
-                parsed: {
-                    name,
-                    email,
-                    phone,
-                    rawText,
-                    filename: req.file.originalname
-                }
-
-            });
-
-        } catch (err) {
-
-            console.error('upload-resume error:', err);
-
-            return res.status(500).json({
+app.post('/upload-resume', upload.single('resume'), async (req, res) => {
+    try {
+        if (!req.file) {
+            return res.status(400).json({
                 ok: false,
-                error: 'Failed to parse resume. Try another file.'
+                error: 'No file uploaded'
             });
-
         }
 
-    }
-);
+        const buf = req.file.buffer;
+        const fn = (req.file.originalname || '').toLowerCase();
 
+        let rawText = '';
+
+        if (
+            fn.endsWith('.pdf') ||
+            req.file.mimetype === 'application/pdf'
+        ) {
+            const parsed = await pdfParse(buf);
+            rawText = parsed.text || '';
+        } else if (
+            fn.endsWith('.docx') ||
+            (req.file.mimetype || '').includes('word')
+        ) {
+            const result = await mammoth.extractRawText({
+                buffer: buf
+            });
+
+            rawText = result.value || '';
+        } else {
+            return res.status(400).json({
+                ok: false,
+                error: 'Unsupported file type. Use PDF or DOCX.'
+            });
+        }
+
+        const name = extractName(rawText);
+        const email = extractEmail(rawText);
+        const phone = extractPhone(rawText);
+
+        return res.json({
+            ok: true,
+            parsed: {
+                name,
+                email,
+                phone,
+                rawText,
+                filename: req.file.originalname
+            }
+        });
+
+    } catch (err) {
+        console.error('upload-resume error:', err);
+
+        return res.status(500).json({
+            ok: false,
+            error: 'Failed to parse resume. Try another file.'
+        });
+    }
+});
 
 // --------------------------------------------------
-// QUESTION ANNOTATION / NORMALIZATION
+// ANNOTATE QUESTIONS HELPER
 // --------------------------------------------------
 
 function annotateQuestions(aiQuestions = []) {
-
     const TIME_BY_DIFFICULTY = {
         easy: 20,
         medium: 60,
         hard: 120
     };
 
-    function assignByIndex(index) {
+    const total = aiQuestions.length || 6;
 
-        if (index < 2) return 'easy';
+    const assignByIndex = (i, totalCount) => {
+        if (totalCount === 6) {
+            if (i < 2) return 'easy';
+            if (i < 4) return 'medium';
+            return 'hard';
+        }
 
-        if (index < 4) return 'medium';
+        if (i < Math.ceil(totalCount / 3)) return 'easy';
+
+        if (i < Math.ceil((2 * totalCount) / 3)) {
+            return 'medium';
+        }
 
         return 'hard';
-    }
+    };
 
-    return aiQuestions.map((q, index) => {
-
-        const questionText = (
+    return aiQuestions.map((q, idx) => {
+        const text = (
             q.text ||
             q.question ||
             q.prompt ||
@@ -315,7 +213,7 @@ function annotateQuestions(aiQuestions = []) {
             ''
         ).toString().trim();
 
-        const rawDifficulty = (
+        const rawDiff = (
             q.difficulty ||
             q.level ||
             ''
@@ -323,16 +221,25 @@ function annotateQuestions(aiQuestions = []) {
 
         let difficulty = '';
 
-        if (rawDifficulty.includes('easy')) {
+        if (
+            rawDiff.includes('easy') ||
+            rawDiff.startsWith('e')
+        ) {
             difficulty = 'easy';
-        } else if (rawDifficulty.includes('medium')) {
+        } else if (
+            rawDiff.includes('medium') ||
+            rawDiff.startsWith('m')
+        ) {
             difficulty = 'medium';
-        } else if (rawDifficulty.includes('hard')) {
+        } else if (
+            rawDiff.includes('hard') ||
+            rawDiff.startsWith('h')
+        ) {
             difficulty = 'hard';
         }
 
         if (!difficulty) {
-            difficulty = assignByIndex(index);
+            difficulty = assignByIndex(idx, total);
         }
 
         const providedTime = parseInt(
@@ -350,30 +257,34 @@ function annotateQuestions(aiQuestions = []) {
                 : TIME_BY_DIFFICULTY[difficulty];
 
         return {
-
-            id: q.id || `q-${index}`,
-
-            text: questionText || `Question ${index + 1}`,
-
+            id: q.id || `q-${idx}`,
+            text: text || `(question ${idx + 1})`,
             difficulty,
-
             timeLimit
-
         };
-
     });
-
 }
 
+// --------------------------------------------------
+// GEMINI CONFIGURATION
+// --------------------------------------------------
+
+const GEMINI_KEY =
+    process.env.GEMINI_API_KEY ||
+    process.env.GOOGLE_API_KEY ||
+    '';
+
+const GEMINI_MODEL_SHORT = (
+    process.env.GEMINI_MODEL || 'gemini-2.5-flash'
+).replace(/^models\//, '');
 
 // --------------------------------------------------
-// GEMINI API HELPER
+// GEMINI STRUCTURED OUTPUT HELPER
 // --------------------------------------------------
 
-async function callGeminiContents(promptText, responseSchema = null) {
-
+async function callGeminiContents(promptText, responseSchema) {
     if (!GEMINI_KEY) {
-        throw new Error('GEMINI_API_KEY not set.');
+        throw new Error('GEMINI_API_KEY not set');
     }
 
     const generationConfig = {
@@ -385,7 +296,6 @@ async function callGeminiContents(promptText, responseSchema = null) {
     }
 
     const payload = {
-
         contents: [
             {
                 parts: [
@@ -395,135 +305,88 @@ async function callGeminiContents(promptText, responseSchema = null) {
                 ]
             }
         ],
-
         generationConfig
-
     };
 
     const url =
         `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(GEMINI_MODEL_SHORT)}:generateContent?key=${encodeURIComponent(GEMINI_KEY)}`;
 
-    const response = await axios.post(url, payload, {
-
+    const resp = await axios.post(url, payload, {
         headers: {
             'Content-Type': 'application/json'
         },
-
-        timeout: 30000
-
+        timeout: 20000
     });
 
-    const text = response.data?.candidates?.[0]?.content?.parts
-        ?.map(part => part.text || '')
-        .join('');
-
-    if (!text) {
-        throw new Error('Empty response from Gemini.');
-    }
-
-    return text;
+    return resp.data;
 }
-
 
 // --------------------------------------------------
 // GEMINI QUESTION GENERATION
 // --------------------------------------------------
 
-async function callGeminiGenerateQuestions(role, resumeText) {
+async function callGeminiGenerateQuestions(
+    role = 'fullstack',
+    resumeText = ''
+) {
+    if (!GEMINI_KEY) {
+        throw new Error('GEMINI_API_KEY not set');
+    }
 
     if (!resumeText.trim()) {
-        throw new Error('Resume text is empty.');
+        throw new Error('Resume text is empty');
     }
 
     const prompt = `
-You are an experienced technical interviewer.
+You are a technical interviewer.
 
 Candidate role: ${role}
 
-Candidate resume:
-
+Read the candidate's resume carefully:
 ${resumeText}
 
-Generate exactly SIX personalized technical interview questions.
+Generate exactly 6 personalized technical interview questions.
 
-STRICT REQUIREMENTS:
-
-1. Generate exactly 2 EASY questions.
-2. Generate exactly 2 MEDIUM questions.
-3. Generate exactly 2 HARD questions.
-
-4. Questions must be based on the candidate's actual:
-   - Skills
-   - Projects
-   - Technologies
-   - Technical knowledge
-   - Experience mentioned in the resume
-
-5. Do not generate generic questions unrelated to the resume.
-
-6. Return questions in this exact order:
-   Easy, Easy, Medium, Medium, Hard, Hard.
-
-7. Each question must have:
-   - text
-   - difficulty
-
-Return valid JSON matching the provided schema.
+Requirements:
+- 2 easy questions
+- 2 medium questions
+- 2 hard questions
+- Questions must be based on the candidate's actual skills, projects,
+  technologies and experience in the resume.
+- Do not generate generic questions unrelated to the resume.
+- Return the questions in easy, medium, hard order.
+- Each question must have concise text and its difficulty.
 `;
 
     const schema = {
-
         type: 'OBJECT',
-
         properties: {
-
             questions: {
-
                 type: 'ARRAY',
-
                 items: {
-
                     type: 'OBJECT',
-
                     properties: {
-
                         text: {
                             type: 'STRING'
                         },
-
                         difficulty: {
-
                             type: 'STRING',
-
-                            enum: [
-                                'easy',
-                                'medium',
-                                'hard'
-                            ]
-
+                            enum: ['easy', 'medium', 'hard']
                         }
-
                     },
-
-                    required: [
-                        'text',
-                        'difficulty'
-                    ]
-
+                    required: ['text', 'difficulty']
                 }
-
             }
-
         },
-
         required: ['questions']
-
     };
 
-    const rawText = await callGeminiContents(
-        prompt,
-        schema
-    );
+    const raw = await callGeminiContents(prompt, schema);
+
+    const rawText =
+        raw?.candidates?.[0]?.content?.parts
+            ?.map(part => part.text || '')
+            .join('') || '';
 
     const parsed = JSON.parse(rawText);
 
@@ -532,481 +395,289 @@ Return valid JSON matching the provided schema.
         parsed.questions.length !== 6
     ) {
         throw new Error(
-            'Gemini did not return exactly six questions.'
+            'Gemini did not return exactly 6 questions'
         );
     }
 
-    const questions = parsed.questions;
-
-    const validQuestions = questions.every(q => {
-
-        return (
-            typeof q.text === 'string' &&
-            q.text.trim().length > 0 &&
-            ['easy', 'medium', 'hard'].includes(q.difficulty)
-        );
-
-    });
-
-    if (!validQuestions) {
-        throw new Error('Gemini returned malformed questions.');
-    }
-
-    const counts = {
-        easy: 0,
-        medium: 0,
-        hard: 0
-    };
-
-    questions.forEach(q => {
-        counts[q.difficulty]++;
-    });
-
-    if (
-        counts.easy !== 2 ||
-        counts.medium !== 2 ||
-        counts.hard !== 2
-    ) {
-        throw new Error('Incorrect difficulty distribution.');
-    }
-
-    return questions;
-
+    return parsed.questions;
 }
-
-
-// --------------------------------------------------
-// FALLBACK QUESTION BANK
-// --------------------------------------------------
-
-function getFallbackQuestions(role) {
-
-    const roleQuestions = {
-
-        fullstack: [
-
-            { text: 'What is JSX and why is it used in React?', difficulty: 'easy' },
-
-            { text: 'Explain the difference between props and state in React.', difficulty: 'easy' },
-
-            { text: 'How would you manage side effects in a React application?', difficulty: 'medium' },
-
-            { text: 'Explain how authentication works in a React and Node.js application.', difficulty: 'medium' },
-
-            { text: 'How would you optimize a React application experiencing unnecessary re-renders?', difficulty: 'hard' },
-
-            { text: 'Design a scalable REST API for a job-matching platform.', difficulty: 'hard' }
-
-        ],
-
-        frontend: [
-
-            { text: 'What is the virtual DOM in React?', difficulty: 'easy' },
-
-            { text: 'Explain props and state in React.', difficulty: 'easy' },
-
-            { text: 'How does useEffect work?', difficulty: 'medium' },
-
-            { text: 'How do you handle API loading and error states?', difficulty: 'medium' },
-
-            { text: 'How would you optimize a large React application?', difficulty: 'hard' },
-
-            { text: 'How would you design a scalable frontend architecture?', difficulty: 'hard' }
-
-        ],
-
-        backend: [
-
-            { text: 'What is Node.js?', difficulty: 'easy' },
-
-            { text: 'What is middleware in Express?', difficulty: 'easy' },
-
-            { text: 'Explain JWT authentication.', difficulty: 'medium' },
-
-            { text: 'How do you handle errors in asynchronous Express routes?', difficulty: 'medium' },
-
-            { text: 'How would you design a scalable backend system?', difficulty: 'hard' },
-
-            { text: 'How would you handle high traffic and database bottlenecks?', difficulty: 'hard' }
-
-        ]
-
-    };
-
-    return roleQuestions[role.toLowerCase()] || roleQuestions.fullstack;
-
-}
-
 
 // --------------------------------------------------
 // GENERATE QUESTIONS ENDPOINT
 // --------------------------------------------------
 
-app.post(
-    '/generate-questions',
-    generateLimiter,
-    async (req, res) => {
+app.post('/generate-questions', aiLimiter, async (req, res) => {
+    try {
+        const {
+            role = 'fullstack',
+            resumeText = ''
+        } = req.body || {};
 
-        try {
+        let aiQuestions = [];
 
-            const {
-                role = 'fullstack',
-                resumeText = ''
-            } = req.body || {};
-
-            if (
-                typeof role !== 'string' ||
-                typeof resumeText !== 'string' ||
-                !resumeText.trim()
-            ) {
-
-                return res.status(400).json({
-
-                    ok: false,
-
-                    error: 'Valid role and resume text are required.'
-
-                });
-
+        if (GEMINI_KEY) {
+            try {
+                aiQuestions = await callGeminiGenerateQuestions(
+                    role,
+                    resumeText
+                );
+            } catch (gErr) {
+                console.warn(
+                    'Gemini question generation failed. Using fallback:',
+                    gErr?.message || gErr
+                );
             }
-
-            let aiQuestions = [];
-
-            if (GEMINI_KEY) {
-
-                try {
-
-                    aiQuestions = await callGeminiGenerateQuestions(
-                        role,
-                        resumeText
-                    );
-
-                } catch (gErr) {
-
-                    console.warn(
-                        'Gemini question generation failed. Using fallback:',
-                        gErr.message
-                    );
-
-                }
-
-            }
-
-            if (!aiQuestions.length) {
-
-                aiQuestions = getFallbackQuestions(role);
-
-            }
-
-            const normalized = annotateQuestions(aiQuestions);
-
-            return res.json({
-
-                ok: true,
-
-                questions: normalized
-
-            });
-
-        } catch (err) {
-
-            console.error('/generate-questions error:', err);
-
-            return res.status(500).json({
-
-                ok: false,
-
-                error: 'Question generation failed.'
-
-            });
-
         }
 
+        if (!aiQuestions.length) {
+            aiQuestions = [
+                {
+                    text: 'What is JSX and why do we use it in React?'
+                },
+                {
+                    text: 'Explain the difference between props and state in React.'
+                },
+                {
+                    text: 'How would you manage side-effects in a React application?'
+                },
+                {
+                    text: 'Describe how you would design an authentication flow for a React + Node.js app.'
+                },
+                {
+                    text: 'How would you optimize a slow React app that re-renders too often?'
+                },
+                {
+                    text: 'Explain how you would design a scalable REST API for a job-matching platform.'
+                }
+            ];
+        }
+
+        const normalized = annotateQuestions(aiQuestions);
+
+        return res.json({
+            ok: true,
+            questions: normalized
+        });
+
+    } catch (err) {
+        console.error('/generate-questions error:', err);
+
+        return res.status(500).json({
+            ok: false,
+            error: 'generate-questions failed'
+        });
     }
-);
-
+});
 
 // --------------------------------------------------
-// EVALUATION NORMALIZATION
+// NORMALIZE AI EVALUATION
 // --------------------------------------------------
 
-function normalizeAiEvaluation(parsed, questionsCount) {
+function normalizeAiEvaluation(parsedFromModel, questionsCount) {
+    const defaultOverall = {
+        score: 0,
+        summary: 'No overall summary provided'
+    };
 
     let perAnswerRaw = [];
-
     let overallRaw = null;
 
-    if (Array.isArray(parsed)) {
+    if (Array.isArray(parsedFromModel)) {
+        parsedFromModel.forEach(item => {
+            if (!item || typeof item !== 'object') return;
 
-        perAnswerRaw = parsed.filter(item =>
-            item &&
-            typeof item === 'object' &&
-            (item.index !== undefined || item.feedback)
-        );
-
-        overallRaw = parsed.find(item =>
-            item &&
-            typeof item === 'object' &&
-            item.score !== undefined &&
-            item.index === undefined
-        ) || null;
-
-    } else if (parsed && typeof parsed === 'object') {
-
-        perAnswerRaw = Array.isArray(parsed.perAnswer)
-            ? parsed.perAnswer
-            : [];
-
-        overallRaw = parsed.overall || null;
-
+            if (
+                typeof item.index !== 'undefined' ||
+                item.feedback
+            ) {
+                perAnswerRaw.push(item);
+            } else if (
+                !overallRaw &&
+                item.score !== undefined
+            ) {
+                overallRaw = item;
+            }
+        });
+    } else if (
+        parsedFromModel &&
+        typeof parsedFromModel === 'object'
+    ) {
+        perAnswerRaw = parsedFromModel.perAnswer || [];
+        overallRaw = parsedFromModel.overall || null;
     }
 
-    const aiMap = new Map();
+    const aiMap = {};
 
     perAnswerRaw.forEach(item => {
+        if (!item) return;
 
-        const index = Number(item.index);
+        const idx = Number(item.index);
 
-        // Only accept zero-based indexes.
-
-        if (!Number.isInteger(index)) return;
-
-        if (index < 0 || index >= questionsCount) return;
-
-        if (!aiMap.has(index)) {
-            aiMap.set(index, item);
+        // Evaluation indexes are strictly zero-based.
+        if (
+            Number.isInteger(idx) &&
+            idx >= 0 &&
+            idx < questionsCount
+        ) {
+            aiMap[idx] = item;
         }
-
     });
 
     const perAnswer = [];
 
     for (let i = 0; i < questionsCount; i++) {
+        const raw = aiMap[i];
 
-        const raw = aiMap.get(i);
+        const numericScore = Number(raw?.score);
 
-        let score = Number(raw?.score);
-
-        if (!Number.isFinite(score)) {
-            score = 0;
-        }
-
-        score = Math.max(0, Math.min(10, score));
+        const score = Number.isFinite(numericScore)
+            ? Math.max(0, Math.min(10, numericScore))
+            : 0;
 
         perAnswer.push({
-
             index: i,
-
             score,
-
-            feedback: raw?.feedback || 'No feedback provided.'
-
+            feedback: raw?.feedback || 'No feedback provided'
         });
-
     }
 
-    let overallScore = Number(overallRaw?.score);
+    const overallScore = Number(overallRaw?.score);
 
-    if (!Number.isFinite(overallScore)) {
-        overallScore = 0;
-    }
-
-    overallScore = Math.max(
-        0,
-        Math.min(100, overallScore)
-    );
-
-    const overall = {
-
-        score: overallScore,
-
-        summary: overallRaw?.summary ||
-            'Evaluation completed.'
-
-    };
+    const overall = overallRaw && typeof overallRaw === 'object'
+        ? {
+            score: Number.isFinite(overallScore)
+                ? Math.max(0, Math.min(100, overallScore))
+                : 0,
+            summary: overallRaw.summary ||
+                'No overall summary provided'
+        }
+        : defaultOverall;
 
     return {
         perAnswer,
         overall
     };
-
 }
-
 
 // --------------------------------------------------
 // GEMINI ANSWER EVALUATION
 // --------------------------------------------------
 
 async function callGeminiEvaluate(session) {
-
     const {
         questions = [],
         answers = {}
     } = session;
 
-    const promptHeader = `
-You are an experienced technical interviewer.
+    const prompt = `
+You are a strict but fair technical interviewer.
 
-Evaluate the candidate's answers carefully.
+Evaluate the candidate's answers based on:
+- Correctness
+- Technical depth
+- Clarity
+- Completeness
 
-For every question:
+Return:
+- One score from 0 to 10 for each answer.
+- Specific feedback for each answer.
+- One overall score from 0 to 100.
+- A concise overall performance summary.
 
-1. Give a score between 0 and 10.
-2. Evaluate technical correctness.
-3. Evaluate explanation and clarity.
-4. Evaluate completeness.
-5. Provide short, constructive feedback.
+Use zero-based indexes in perAnswer.
 
-An unanswered question must receive a score of 0.
+Questions and answers:
 
-Calculate the overall score between 0 and 100.
-
-Return ONLY valid JSON in this format:
-
-{
-    "perAnswer": [
-        {
-            "index": 0,
-            "score": 8,
-            "feedback": "Good explanation..."
-        }
-    ],
-    "overall": {
-        "score": 80,
-        "summary": "Overall performance..."
-    }
-}
-
-IMPORTANT:
-- Use zero-based indexes.
-- Include exactly ${questions.length} perAnswer entries.
-- Do not omit unanswered questions.
-- Do not invent candidate answers.
+${questions.map((q, i) => `
+Question ${i + 1}: ${q.text}
+Difficulty: ${q.difficulty || 'medium'}
+Answer: ${(answers[i] && answers[i].text) || 'No answer provided'}
+`).join('\n')}
 `;
-
-    let prompt = promptHeader;
-
-    questions.forEach((q, i) => {
-
-        const answer = (
-            answers[i]?.text || ''
-        ).toString();
-
-        prompt += `
-Question ${i + 1}:
-${q.text}
-
-Candidate Answer:
-${answer || 'Not answered'}
-
-`;
-
-    });
 
     const schema = {
-
         type: 'OBJECT',
-
         properties: {
-
             perAnswer: {
-
                 type: 'ARRAY',
-
                 items: {
-
                     type: 'OBJECT',
-
                     properties: {
-
                         index: {
                             type: 'INTEGER'
                         },
-
                         score: {
                             type: 'NUMBER'
                         },
-
                         feedback: {
                             type: 'STRING'
                         }
-
                     },
-
                     required: [
                         'index',
                         'score',
                         'feedback'
                     ]
-
                 }
-
             },
-
             overall: {
-
                 type: 'OBJECT',
-
                 properties: {
-
                     score: {
                         type: 'NUMBER'
                     },
-
                     summary: {
                         type: 'STRING'
                     }
-
                 },
-
                 required: [
                     'score',
                     'summary'
                 ]
-
             }
-
         },
-
         required: [
             'perAnswer',
             'overall'
         ]
-
     };
 
-    const rawText = await callGeminiContents(
-        prompt,
-        schema
-    );
+    const raw = await callGeminiContents(prompt, schema);
 
-    return JSON.parse(rawText);
+    const rawText =
+        raw?.candidates?.[0]?.content?.parts
+            ?.map(part => part.text || '')
+            .join('') || '';
 
+    const parsed = JSON.parse(rawText);
+
+    if (
+        !Array.isArray(parsed.perAnswer) ||
+        parsed.perAnswer.length !== questions.length ||
+        !parsed.overall
+    ) {
+        throw new Error('Invalid Gemini evaluation response');
+    }
+
+    return parsed;
 }
-
 
 // --------------------------------------------------
 // FALLBACK EVALUATION
 // --------------------------------------------------
 
 function simpleEvaluate(session) {
-
     const {
         questions = [],
         answers = {}
     } = session;
 
-    const perAnswer = [];
-
+    const per = [];
     let total = 0;
 
     for (let i = 0; i < questions.length; i++) {
-
-        const answer = (
-            answers[i]?.text || ''
-        ).trim();
-
-        const len = answer.length;
+        const ans = (answers[i] && answers[i].text) || '';
+        const len = ans.trim().length;
 
         let base = 0;
 
@@ -1020,292 +691,181 @@ function simpleEvaluate(session) {
             base = 8;
         }
 
-        const difficulty = questions[i].difficulty || 'medium';
+        const diff = questions[i].difficulty || 'medium';
 
-        const multiplier =
-            difficulty === 'easy' ? 1 :
-            difficulty === 'medium' ? 1.1 : 1.2;
+        const mult =
+            diff === 'easy' ? 1 :
+            diff === 'medium' ? 1.1 :
+            1.2;
 
-        const score = Math.min(
+        const sc = Math.min(
             10,
-            Math.round(base * multiplier)
+            Math.round(base * mult)
         );
 
-        perAnswer.push({
-
+        per.push({
             index: i,
-
-            score,
-
-            feedback: score < 5
-                ? 'Your answer is too short or missing important details.'
-                : 'Reasonable answer. Try adding more technical details.'
-
+            score: sc,
+            feedback: sc < 5
+                ? 'Short or missing detail'
+                : 'Reasonable answer'
         });
 
-        total += score;
-
+        total += sc;
     }
 
-    const overallScore = questions.length
+    const overall = questions.length
         ? Math.round(
             (total / (questions.length * 10)) * 100
         )
         : 0;
 
     return {
-
-        perAnswer,
-
+        perAnswer: per,
         overall: {
-
-            score: overallScore,
-
+            score: overall,
             summary: 'Fallback heuristic evaluation.'
-
         }
-
     };
-
 }
-
 
 // --------------------------------------------------
 // EVALUATE ANSWERS ENDPOINT
 // --------------------------------------------------
 
-app.post(
-    '/evaluate-answers',
-    evaluateLimiter,
-    async (req, res) => {
-
-        try {
-
-            const session = req.body;
-
-            if (
-                !session ||
-                !Array.isArray(session.questions) ||
-                session.questions.length === 0
-            ) {
-
-                return res.status(400).json({
-
-                    ok: false,
-
-                    error: 'Invalid evaluation payload.'
-
-                });
-
-            }
-
-            if (
-                !session.answers ||
-                typeof session.answers !== 'object' ||
-                Array.isArray(session.answers)
-            ) {
-
-                return res.status(400).json({
-
-                    ok: false,
-
-                    error: 'Answers are required.'
-
-                });
-
-            }
-
-            let evaluation;
-
-            if (GEMINI_KEY) {
-
-                try {
-
-                    const rawAi = await callGeminiEvaluate(session);
-
-                    evaluation = normalizeAiEvaluation(
-                        rawAi,
-                        session.questions.length
-                    );
-
-                    console.log(
-                        'Gemini evaluation completed.'
-                    );
-
-                } catch (gErr) {
-
-                    console.warn(
-                        'Gemini evaluation failed. Using fallback:',
-                        gErr.message
-                    );
-
-                }
-
-            }
-
-            if (!evaluation) {
-
-                evaluation = simpleEvaluate(session);
-
-            }
-
-            return res.json({
-
-                ok: true,
-
-                ai: evaluation
-
-            });
-
-        } catch (err) {
-
-            console.error('/evaluate-answers error:', err);
-
-            return res.status(500).json({
-
-                ok: false,
-
-                error: 'Answer evaluation failed.'
-
-            });
-
-        }
-
-    }
-);
-
-
-// --------------------------------------------------
-// SUBMIT / SAVE SESSION
-// --------------------------------------------------
-
-app.post('/submit-session', async (req, res) => {
-
+app.post('/evaluate-answers', aiLimiter, async (req, res) => {
     try {
-
-        const payload = req.body;
+        const session = req.body;
 
         if (
-            !payload ||
-            typeof payload !== 'object' ||
-            Array.isArray(payload)
+            !session ||
+            !Array.isArray(session.questions)
         ) {
-
             return res.status(400).json({
-
                 ok: false,
-
-                error: 'Invalid session payload.'
-
+                error: 'invalid payload'
             });
-
         }
 
+        if (GEMINI_KEY) {
+            try {
+                const rawAi = await callGeminiEvaluate(session);
+
+                const normalized = normalizeAiEvaluation(
+                    rawAi,
+                    session.questions.length
+                );
+
+                console.log(
+                    'Normalized AI evaluation:',
+                    JSON.stringify(normalized, null, 2)
+                );
+
+                return res.json({
+                    ok: true,
+                    ai: normalized
+                });
+
+            } catch (gErr) {
+                console.warn(
+                    'Gemini evaluation failed. Using fallback:',
+                    gErr?.message || gErr
+                );
+            }
+        }
+
+        const fallback = simpleEvaluate(session);
+
+        return res.json({
+            ok: true,
+            ai: fallback
+        });
+
+    } catch (err) {
+        console.error('/evaluate-answers error:', err);
+
+        return res.status(500).json({
+            ok: false,
+            error: 'evaluate failed'
+        });
+    }
+});
+
+// --------------------------------------------------
+// SESSION STORAGE ENDPOINTS
+// All endpoints require clientId.
+// --------------------------------------------------
+
+// SAVE SESSION
+app.post('/submit-session', async (req, res) => {
+    try {
+        const payload = req.body || {};
         const clientId = payload.clientId;
 
         if (
-            typeof clientId !== 'string' ||
-            !clientId.trim()
+            !clientId ||
+            typeof clientId !== 'string'
         ) {
-
             return res.status(400).json({
-
                 ok: false,
-
-                error: 'clientId is required.'
-
+                error: 'clientId is required'
             });
-
         }
 
         let sessions = await loadSessions();
 
-        const id = payload.id
-            ? String(payload.id)
-            : uuidv4();
+        const id = payload.id || uuidv4();
 
         const existingIndex = sessions.findIndex(
             s => s.id === id && s.clientId === clientId
         );
 
+        const existingSession =
+            existingIndex >= 0
+                ? sessions[existingIndex]
+                : null;
+
         const entry = {
-
-            ...(existingIndex >= 0 ? sessions[existingIndex] : {}),
-
             ...payload,
-
             id,
-
             clientId,
-
-            createdAt: existingIndex >= 0
-                ? sessions[existingIndex].createdAt
-                : Date.now(),
-
+            createdAt: existingSession?.createdAt || Date.now(),
             updatedAt: Date.now()
-
         };
 
         if (existingIndex >= 0) {
-
             sessions[existingIndex] = entry;
-
         } else {
-
             sessions.push(entry);
-
         }
 
         await saveSessions(sessions);
 
         return res.json({
-
             ok: true,
-
             session: entry
-
         });
 
     } catch (err) {
-
         console.error('/submit-session error:', err);
 
         return res.status(500).json({
-
             ok: false,
-
-            error: 'Failed to save session.'
-
+            error: 'submit failed'
         });
-
     }
-
 });
 
-
-// --------------------------------------------------
-// GET ALL SESSIONS FOR A CLIENT
-// --------------------------------------------------
-
+// GET ALL SESSIONS FOR THIS CLIENT
 app.get('/sessions', async (req, res) => {
-
     try {
-
         const { clientId } = req.query;
 
-        if (
-            typeof clientId !== 'string' ||
-            !clientId.trim()
-        ) {
-
+        if (!clientId) {
             return res.status(400).json({
-
                 ok: false,
-
-                error: 'clientId is required.'
-
+                error: 'clientId is required'
             });
-
         }
 
         const sessions = await loadSessions();
@@ -1318,53 +878,30 @@ app.get('/sessions', async (req, res) => {
             );
 
         return res.json({
-
             ok: true,
-
             sessions: filtered
-
         });
 
     } catch (err) {
-
-        console.error('/sessions error:', err);
+        console.error('GET /sessions error:', err);
 
         return res.status(500).json({
-
             ok: false,
-
-            error: 'Failed to load sessions.'
-
+            error: 'Failed to fetch sessions'
         });
-
     }
-
 });
 
-
-// --------------------------------------------------
-// GET SESSION BY ID FOR A CLIENT
-// --------------------------------------------------
-
+// GET ONE SESSION FOR THIS CLIENT
 app.get('/sessions/:id', async (req, res) => {
-
     try {
-
         const { clientId } = req.query;
 
-        if (
-            typeof clientId !== 'string' ||
-            !clientId.trim()
-        ) {
-
+        if (!clientId) {
             return res.status(400).json({
-
                 ok: false,
-
-                error: 'clientId is required.'
-
+                error: 'clientId is required'
             });
-
         }
 
         const sessions = await loadSessions();
@@ -1376,65 +913,37 @@ app.get('/sessions/:id', async (req, res) => {
         );
 
         if (!session) {
-
             return res.status(404).json({
-
                 ok: false,
-
-                error: 'Session not found.'
-
+                error: 'Session not found'
             });
-
         }
 
         return res.json({
-
             ok: true,
-
             session
-
         });
 
     } catch (err) {
-
-        console.error('/sessions/:id error:', err);
+        console.error('GET /sessions/:id error:', err);
 
         return res.status(500).json({
-
             ok: false,
-
-            error: 'Failed to retrieve session.'
-
+            error: 'Failed to fetch session'
         });
-
     }
-
 });
 
-
-// --------------------------------------------------
-// DELETE SESSION FOR A CLIENT
-// --------------------------------------------------
-
+// DELETE ONE SESSION FOR THIS CLIENT
 app.delete('/sessions/:id', async (req, res) => {
-
     try {
-
         const { clientId } = req.query;
 
-        if (
-            typeof clientId !== 'string' ||
-            !clientId.trim()
-        ) {
-
+        if (!clientId) {
             return res.status(400).json({
-
                 ok: false,
-
-                error: 'clientId is required.'
-
+                error: 'clientId is required'
             });
-
         }
 
         let sessions = await loadSessions();
@@ -1451,46 +960,29 @@ app.delete('/sessions/:id', async (req, res) => {
         await saveSessions(sessions);
 
         return res.json({
-
             ok: true,
-
             removed: before - sessions.length
-
         });
 
     } catch (err) {
-
-        console.error('/sessions/:id delete error:', err);
+        console.error('DELETE /sessions/:id error:', err);
 
         return res.status(500).json({
-
             ok: false,
-
-            error: 'Failed to delete session.'
-
+            error: 'Failed to delete session'
         });
-
     }
-
 });
-
 
 // --------------------------------------------------
 // HEALTH CHECK
 // --------------------------------------------------
 
 app.get('/health', (req, res) => {
-
     res.json({
-
-        ok: true,
-
-        message: 'AI Interview Assistant API is running.'
-
+        ok: true
     });
-
 });
-
 
 // --------------------------------------------------
 // STATIC FRONTEND SERVING
@@ -1508,17 +1000,17 @@ const API_PREFIXES = [
     '/api'
 ];
 
-app.get('*', (req, res, next) => {
+// SPA fallback for frontend routes.
+// API routes that do not exist are not sent index.html.
+app.use((req, res, next) => {
+    if (req.method !== 'GET') {
+        return next();
+    }
 
     for (const prefix of API_PREFIXES) {
-
-        if (
-            req.path === prefix ||
-            req.path.startsWith(prefix + '/')
-        ) {
+        if (req.path.startsWith(prefix)) {
             return next();
         }
-
     }
 
     res.sendFile(
@@ -1527,79 +1019,39 @@ app.get('*', (req, res, next) => {
             if (err) next(err);
         }
     );
-
 });
 
-
 // --------------------------------------------------
-// ERROR HANDLING
+// ERROR HANDLER
 // --------------------------------------------------
 
 app.use((err, req, res, next) => {
+    console.error('Unhandled server error:', err);
 
-    console.error('Server error:', err);
-
-    if (err instanceof multer.MulterError) {
-
-        return res.status(
-            err.code === 'LIMIT_FILE_SIZE' ? 413 : 400
-        ).json({
-
-            ok: false,
-
-            error: err.code === 'LIMIT_FILE_SIZE'
-                ? 'File size must not exceed 5MB.'
-                : err.message
-
-        });
-
-    }
-
-    if (err.message === 'Only PDF and DOCX files are supported.') {
-
-        return res.status(400).json({
-
-            ok: false,
-
-            error: err.message
-
-        });
-
+    if (res.headersSent) {
+        return next(err);
     }
 
     return res.status(500).json({
-
         ok: false,
-
-        error: 'Internal server error.'
-
+        error: 'Internal server error'
     });
-
 });
-
 
 // --------------------------------------------------
 // START SERVER
 // --------------------------------------------------
 
 app.listen(PORT, HOST, () => {
-
     console.log(
-        `AI Interview Assistant running at http://${HOST}:${PORT}`
+        `AI Interview Assistant backend running at http://${HOST}:${PORT}`
     );
 
-    console.log(`Serving frontend from: ${publicDir}`);
+    console.log(`Serving static files from: ${publicDir}`);
 
     if (GEMINI_KEY) {
-
-        console.log('Gemini API key is configured.');
-
+        console.log('GEMINI_API_KEY is set');
     } else {
-
-        console.log(
-            'Gemini API key is missing. Fallback questions and evaluation will be used.'
-        );
-
+        console.log('GEMINI_API_KEY not set (AI calls will use fallback)');
     }
-
 });
